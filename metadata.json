@@ -1,0 +1,6 @@
+{
+  "name": "EnglishMaster AI",
+  "description": "An AI-powered English-speaking and interview-preparation platform for college students and freshers.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
