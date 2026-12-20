@@ -1,5 +1,4 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Check, Volume2, VolumeX } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useTheme } from '../hooks/useTheme';
@@ -16,7 +15,6 @@ export function SettingsPage() {
   const { user, updateProfile, updatePreferences, deleteMyData } = useAuth();
   const { theme, setTheme } = useTheme();
   const tts = useSpeechSynthesis();
-  const navigate = useNavigate();
 
   const [fullName, setFullName] = useState(user?.fullName ?? '');
   const [college, setCollege] = useState(user?.college ?? '');
@@ -90,9 +88,9 @@ export function SettingsPage() {
   };
 
   const handleConfirmDeleteAccount = () => {
-    deleteMyData({ deleteAccount: true });
     setConfirmDeleteAccountOpen(false);
-    navigate('/', { replace: true });
+    deleteMyData({ deleteAccount: true });
+    window.location.replace('/');
   };
 
   return (

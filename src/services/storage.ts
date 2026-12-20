@@ -207,9 +207,12 @@ export function createEmptyProgress(userId: string): LearningProgress {
   const weeklyActivity = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(now);
     date.setDate(now.getDate() - (6 - index));
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const dayOfMonth = String(date.getDate()).padStart(2, '0');
     return {
       day: days[date.getDay()],
-      date: date.toISOString().slice(0, 10),
+      date: `${year}-${month}-${dayOfMonth}`,
       speakingMinutes: 0,
       sessionsCompleted: 0,
     };

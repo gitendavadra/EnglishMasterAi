@@ -31,7 +31,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const { setTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const [user, setUser] = useState<PublicUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -50,10 +50,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     async (input: RegisterInput): Promise<PublicUser> => {
       const created = await authService.register(input);
-      setUser(created);
-      return created;
+      const synced =
+        theme !== created.preferences.theme
+          ? authService.updatePreferences(created.id, { theme })
+          : created;
+      setUser(synced);
+      return synced;
     },
-    []
+    [theme]
   );
 
   const login = useCallback(

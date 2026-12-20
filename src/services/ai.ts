@@ -1,3 +1,13 @@
+import type {
+  ConversationTopic,
+  DifficultyLevel,
+  GrammarCorrection,
+  InterviewEvaluation,
+  InterviewFinalReport,
+  InterviewType,
+  ScoreCriterion,
+} from '../types/models';
+
 /**
  * Centralized Gemini AI client service.
  *
@@ -8,7 +18,7 @@
  * authenticated backend server with rate limiting and quota controls.
  */
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
 
 export class AIServiceError extends Error {
   public readonly status: number;
@@ -25,6 +35,102 @@ export class AIServiceError extends Error {
 export interface AIHealthStatus {
   available: boolean;
   model: string;
+}
+
+export interface ConversationHistoryTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface ConversationTurnRequest {
+  mode: 'start' | 'turn';
+  topic: ConversationTopic;
+  difficulty: DifficultyLevel;
+  userMessage?: string;
+  history: ConversationHistoryTurn[];
+}
+
+export interface ValidatedGrammarCorrection extends GrammarCorrection {
+  mistakeCategory: string;
+}
+
+export interface ConversationTurnResponse {
+  reply: string;
+  correction: ValidatedGrammarCorrection | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function parseConversationTurnResponse(
+  raw: unknown,
+  fallbackOriginal = ''
+): ConversationTurnResponse {
+  if (!isRecord(raw) || typeof raw.reply !== 'string' || !raw.reply.trim()) {
+    throw new AIServiceError(
+      'Received an invalid reply from the AI coach. Please try again.',
+      502,
+      true
+    );
+  }
+
+  let correction: ValidatedGrammarCorrection | null = null;
+  if (raw.correction !== null && raw.correction !== undefined) {
+    if (!isRecord(raw.correction)) {
+      throw new AIServiceError(
+        'Received malformed grammar feedback from the AI coach. Please retry.',
+        502,
+        true
+      );
+    }
+
+    const originalSentence =
+      typeof raw.correction.originalSentence === 'string' &&
+      raw.correction.originalSentence.trim()
+        ? raw.correction.originalSentence.trim()
+        : fallbackOriginal;
+    const correctedSentence =
+      typeof raw.correction.correctedSentence === 'string' &&
+      raw.correction.correctedSentence.trim()
+        ? raw.correction.correctedSentence.trim()
+        : originalSentence;
+    const explanation =
+      typeof raw.correction.explanation === 'string' &&
+      raw.correction.explanation.trim()
+        ? raw.correction.explanation.trim()
+        : 'No major grammatical issues detected.';
+    const improvedSentence =
+      typeof raw.correction.improvedSentence === 'string' &&
+      raw.correction.improvedSentence.trim()
+        ? raw.correction.improvedSentence.trim()
+        : correctedSentence;
+    const betterVocabulary = Array.isArray(raw.correction.betterVocabulary)
+      ? raw.correction.betterVocabulary
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim())
+          .slice(0, 6)
+      : [];
+    const mistakeCategory =
+      typeof raw.correction.mistakeCategory === 'string' &&
+      raw.correction.mistakeCategory.trim()
+        ? raw.correction.mistakeCategory.trim()
+        : 'General';
+
+    correction = {
+      originalSentence,
+      correctedSentence,
+      explanation,
+      betterVocabulary,
+      improvedSentence,
+      mistakeCategory,
+    };
+  }
+
+  return {
+    reply: raw.reply.trim(),
+    correction,
+  };
 }
 
 async function parseErrorResponse(response: Response): Promise<AIServiceError> {
@@ -70,6 +176,150 @@ export async function postToAIProxy<TRequest extends object, TResponse>(
   return (await response.json()) as TResponse;
 }
 
+export interface InterviewQuestionPayload {
+  questionText: string;
+  focusArea: string;
+  isFollowUp: boolean;
+}
+
+export interface InterviewEvaluateResponse {
+  evaluation: InterviewEvaluation;
+  nextQuestion: InterviewQuestionPayload | null;
+}
+
+function parseScoreCriterion(raw: unknown, label: string): ScoreCriterion {
+  if (!isRecord(raw)) {
+    throw new AIServiceError(`Missing ${label} evaluation from AI.`, 502, true);
+  }
+  const numeric = Number(raw.score);
+  if (!Number.isFinite(numeric)) {
+    throw new AIServiceError(`Invalid ${label} score from AI.`, 502, true);
+  }
+  const score = Math.min(10, Math.max(1, Math.round(numeric)));
+  const reason =
+    typeof raw.reason === 'string' && raw.reason.trim()
+      ? raw.reason.trim()
+      : 'No explanation provided.';
+  return { score, reason };
+}
+
+export function parseInterviewQuestionResponse(
+  raw: unknown
+): InterviewQuestionPayload {
+  if (
+    !isRecord(raw) ||
+    typeof raw.questionText !== 'string' ||
+    !raw.questionText.trim()
+  ) {
+    throw new AIServiceError(
+      'Received an invalid interview question from AI. Please retry.',
+      502,
+      true
+    );
+  }
+  return {
+    questionText: raw.questionText.trim(),
+    focusArea:
+      typeof raw.focusArea === 'string' && raw.focusArea.trim()
+        ? raw.focusArea.trim()
+        : 'Communication',
+    isFollowUp: Boolean(raw.isFollowUp),
+  };
+}
+
+export function parseInterviewEvaluationResponse(
+  raw: unknown,
+  expectNextQuestion: boolean
+): InterviewEvaluateResponse {
+  if (!isRecord(raw) || !isRecord(raw.evaluation)) {
+    throw new AIServiceError(
+      'Received an invalid interview evaluation from AI. Please retry.',
+      502,
+      true
+    );
+  }
+  const ev = raw.evaluation;
+  const grammar = parseScoreCriterion(ev.grammar, 'grammar');
+  const vocabulary = parseScoreCriterion(ev.vocabulary, 'vocabulary');
+  const relevance = parseScoreCriterion(ev.relevance, 'relevance');
+  const clarity = parseScoreCriterion(ev.clarity, 'clarity');
+  const answerStructure = parseScoreCriterion(
+    ev.answerStructure,
+    'answer structure'
+  );
+  const averageScore =
+    Math.round(
+      ((grammar.score +
+        vocabulary.score +
+        relevance.score +
+        clarity.score +
+        answerStructure.score) /
+        5) *
+        10
+    ) / 10;
+
+  const feedbackSummary =
+    typeof ev.feedbackSummary === 'string' && ev.feedbackSummary.trim()
+      ? ev.feedbackSummary.trim()
+      : 'Answer evaluated.';
+  const improvedAnswerExample =
+    typeof ev.improvedAnswerExample === 'string' &&
+    ev.improvedAnswerExample.trim()
+      ? ev.improvedAnswerExample.trim()
+      : 'Try organizing your answer with a clear opening, concrete example, and concise takeaway.';
+
+  let nextQuestion: InterviewQuestionPayload | null = null;
+  if (expectNextQuestion && raw.nextQuestion !== null && raw.nextQuestion !== undefined) {
+    nextQuestion = parseInterviewQuestionResponse(raw.nextQuestion);
+  }
+
+  return {
+    evaluation: {
+      grammar,
+      vocabulary,
+      relevance,
+      clarity,
+      answerStructure,
+      averageScore,
+      feedbackSummary,
+      improvedAnswerExample,
+    },
+    nextQuestion,
+  };
+}
+
+export function parseInterviewReportResponse(
+  raw: unknown,
+  overallScore: number
+): InterviewFinalReport {
+  if (
+    !isRecord(raw) ||
+    typeof raw.overallSummary !== 'string' ||
+    !raw.overallSummary.trim()
+  ) {
+    throw new AIServiceError(
+      'Received an invalid interview report from AI. Please retry.',
+      502,
+      true
+    );
+  }
+  const toStringList = (val: unknown): string[] =>
+    Array.isArray(val)
+      ? val
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim())
+          .slice(0, 8)
+      : [];
+
+  return {
+    overallSummary: raw.overallSummary.trim(),
+    overallScore: Math.min(10, Math.max(1, Math.round(overallScore * 10) / 10)),
+    strengths: toStringList(raw.strengths),
+    weaknesses: toStringList(raw.weaknesses),
+    improvementPlan: toStringList(raw.improvementPlan),
+  };
+}
+
 export const aiService = {
   model: DEFAULT_GEMINI_MODEL,
 
@@ -90,5 +340,105 @@ export const aiService = {
     } catch {
       return { available: false, model: DEFAULT_GEMINI_MODEL };
     }
+  },
+
+  async startConversation(
+    topic: ConversationTopic,
+    difficulty: DifficultyLevel
+  ): Promise<ConversationTurnResponse> {
+    const raw = await postToAIProxy<ConversationTurnRequest, unknown>(
+      '/api/ai/conversation',
+      {
+        mode: 'start',
+        topic,
+        difficulty,
+        history: [],
+      }
+    );
+    return parseConversationTurnResponse(raw);
+  },
+
+  async sendConversationTurn(
+    topic: ConversationTopic,
+    difficulty: DifficultyLevel,
+    userMessage: string,
+    history: ConversationHistoryTurn[]
+  ): Promise<ConversationTurnResponse> {
+    const trimmed = userMessage.trim();
+    if (!trimmed) {
+      throw new AIServiceError('Please enter or speak a message before sending.', 400, false);
+    }
+    const raw = await postToAIProxy<ConversationTurnRequest, unknown>(
+      '/api/ai/conversation',
+      {
+        mode: 'turn',
+        topic,
+        difficulty,
+        userMessage: trimmed,
+        history,
+      }
+    );
+    return parseConversationTurnResponse(raw, trimmed);
+  },
+
+  async startInterview(
+    type: InterviewType,
+    difficulty: DifficultyLevel,
+    targetRole: string
+  ): Promise<InterviewQuestionPayload> {
+    const raw = await postToAIProxy<
+      { type: InterviewType; difficulty: DifficultyLevel; targetRole: string },
+      unknown
+    >('/api/ai/interview/start', {
+      type,
+      difficulty,
+      targetRole: targetRole.trim() || 'Software Engineer Fresher',
+    });
+    return parseInterviewQuestionResponse(raw);
+  },
+
+  async evaluateInterviewAnswer(params: {
+    type: InterviewType;
+    difficulty: DifficultyLevel;
+    targetRole: string;
+    questionText: string;
+    answerText: string;
+    currentIndex: number;
+    totalQuestions: number;
+    previousTurns: Array<{ question: string; answer: string }>;
+  }): Promise<InterviewEvaluateResponse> {
+    const answerText = params.answerText.trim();
+    if (!answerText) {
+      throw new AIServiceError('Please enter or speak your answer before submitting.', 400, false);
+    }
+    const raw = await postToAIProxy<typeof params, unknown>(
+      '/api/ai/interview/evaluate',
+      { ...params, answerText }
+    );
+    return parseInterviewEvaluationResponse(
+      raw,
+      params.currentIndex < params.totalQuestions
+    );
+  },
+
+  async generateInterviewReport(params: {
+    type: InterviewType;
+    difficulty: DifficultyLevel;
+    targetRole: string;
+    entries: Array<{
+      question: string;
+      answer: string;
+      averageScore: number;
+      feedbackSummary: string;
+    }>;
+  }): Promise<InterviewFinalReport> {
+    const overallScore =
+      params.entries.reduce((sum, item) => sum + item.averageScore, 0) /
+      Math.max(1, params.entries.length);
+    const raw = await postToAIProxy<typeof params, unknown>(
+      '/api/ai/interview/report',
+      params
+    );
+    return parseInterviewReportResponse(raw, overallScore);
   },
 };

@@ -67,6 +67,7 @@ export interface GrammarCorrection {
   explanation: string;
   betterVocabulary: string[];
   improvedSentence: string;
+  mistakeCategory?: string;
 }
 
 export interface ClarityHint {
