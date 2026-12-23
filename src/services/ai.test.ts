@@ -5,6 +5,8 @@ import {
   parseInterviewEvaluationResponse,
   parseInterviewQuestionResponse,
   parseInterviewReportResponse,
+  parseTechnicalEvaluationResponse,
+  parseTechnicalPromptResponse,
 } from './ai';
 
 describe('parseConversationTurnResponse', () => {
@@ -165,5 +167,68 @@ describe('interview response parsers', () => {
       'Practice concise 90-second answers',
     ]);
     expect(() => parseInterviewReportResponse({}, 7)).toThrow(AIServiceError);
+  });
+});
+
+describe('technical speaking response parsers', () => {
+  it('parses a valid technical prompt and cleans hint keywords', () => {
+    const parsed = parseTechnicalPromptResponse({
+      conceptTitle: 'Database Normalization',
+      prompt: 'Explain 1NF, 2NF, and 3NF in plain English with one example.',
+      hintKeywords: ['redundancy', '', 42, 'functional dependency'],
+    });
+
+    expect(parsed.conceptTitle).toBe('Database Normalization');
+    expect(parsed.prompt).toContain('1NF');
+    expect(parsed.hintKeywords).toEqual(['redundancy', 'functional dependency']);
+  });
+
+  it('throws AIServiceError when prompt is missing or blank', () => {
+    expect(() => parseTechnicalPromptResponse({})).toThrow(AIServiceError);
+    expect(() => parseTechnicalPromptResponse({ prompt: '   ' })).toThrow(
+      AIServiceError
+    );
+  });
+
+  it('clamps dual technical/communication scores and parses missing key points + correction', () => {
+    const parsed = parseTechnicalEvaluationResponse(
+      {
+        technicalCorrectnessScore: 15,
+        technicalFeedback: 'Accurate summary of Virtual DOM diffing.',
+        communicationScore: 0,
+        communicationFeedback: 'Break the explanation into clear steps.',
+        missingKeyPoints: ['Key prop importance', '', 'Reconciliation heuristics'],
+        recommendations: ['Lead with a one-sentence definition.'],
+        correction: {
+          originalSentence: 'React make DOM update fast.',
+          correctedSentence: 'React makes DOM updates fast.',
+          explanation: 'Use singular verb "makes" and plural "updates".',
+          betterVocabulary: ['efficient', 'reconciliation'],
+          improvedSentence: 'React makes DOM updates efficient through reconciliation.',
+          mistakeCategory: 'Verb agreement',
+        },
+      },
+      'React make DOM update fast.'
+    );
+
+    expect(parsed.technicalCorrectnessScore).toBe(10);
+    expect(parsed.communicationScore).toBe(1);
+    expect(parsed.missingKeyPoints).toEqual([
+      'Key prop importance',
+      'Reconciliation heuristics',
+    ]);
+    expect(parsed.correction?.correctedSentence).toBe(
+      'React makes DOM updates fast.'
+    );
+  });
+
+  it('throws AIServiceError on invalid technical scores or non-object payload', () => {
+    expect(() => parseTechnicalEvaluationResponse(null)).toThrow(AIServiceError);
+    expect(() =>
+      parseTechnicalEvaluationResponse({
+        technicalCorrectnessScore: 'high',
+        communicationScore: 7,
+      })
+    ).toThrow(AIServiceError);
   });
 });

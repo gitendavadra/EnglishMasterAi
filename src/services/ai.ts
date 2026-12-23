@@ -6,6 +6,7 @@ import type {
   InterviewFinalReport,
   InterviewType,
   ScoreCriterion,
+  TechnicalTopic,
 } from '../types/models';
 
 /**
@@ -63,6 +64,56 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function parseGrammarCorrection(
+  raw: unknown,
+  fallbackOriginal = ''
+): ValidatedGrammarCorrection | null {
+  if (raw === null || raw === undefined) return null;
+  if (!isRecord(raw)) {
+    throw new AIServiceError(
+      'Received malformed grammar feedback from the AI coach. Please retry.',
+      502,
+      true
+    );
+  }
+
+  const originalSentence =
+    typeof raw.originalSentence === 'string' && raw.originalSentence.trim()
+      ? raw.originalSentence.trim()
+      : fallbackOriginal;
+  const correctedSentence =
+    typeof raw.correctedSentence === 'string' && raw.correctedSentence.trim()
+      ? raw.correctedSentence.trim()
+      : originalSentence;
+  const explanation =
+    typeof raw.explanation === 'string' && raw.explanation.trim()
+      ? raw.explanation.trim()
+      : 'No major grammatical issues detected.';
+  const improvedSentence =
+    typeof raw.improvedSentence === 'string' && raw.improvedSentence.trim()
+      ? raw.improvedSentence.trim()
+      : correctedSentence;
+  const betterVocabulary = Array.isArray(raw.betterVocabulary)
+    ? raw.betterVocabulary
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+        .slice(0, 6)
+    : [];
+  const mistakeCategory =
+    typeof raw.mistakeCategory === 'string' && raw.mistakeCategory.trim()
+      ? raw.mistakeCategory.trim()
+      : 'General';
+
+  return {
+    originalSentence,
+    correctedSentence,
+    explanation,
+    betterVocabulary,
+    improvedSentence,
+    mistakeCategory,
+  };
+}
+
 export function parseConversationTurnResponse(
   raw: unknown,
   fallbackOriginal = ''
@@ -75,61 +126,9 @@ export function parseConversationTurnResponse(
     );
   }
 
-  let correction: ValidatedGrammarCorrection | null = null;
-  if (raw.correction !== null && raw.correction !== undefined) {
-    if (!isRecord(raw.correction)) {
-      throw new AIServiceError(
-        'Received malformed grammar feedback from the AI coach. Please retry.',
-        502,
-        true
-      );
-    }
-
-    const originalSentence =
-      typeof raw.correction.originalSentence === 'string' &&
-      raw.correction.originalSentence.trim()
-        ? raw.correction.originalSentence.trim()
-        : fallbackOriginal;
-    const correctedSentence =
-      typeof raw.correction.correctedSentence === 'string' &&
-      raw.correction.correctedSentence.trim()
-        ? raw.correction.correctedSentence.trim()
-        : originalSentence;
-    const explanation =
-      typeof raw.correction.explanation === 'string' &&
-      raw.correction.explanation.trim()
-        ? raw.correction.explanation.trim()
-        : 'No major grammatical issues detected.';
-    const improvedSentence =
-      typeof raw.correction.improvedSentence === 'string' &&
-      raw.correction.improvedSentence.trim()
-        ? raw.correction.improvedSentence.trim()
-        : correctedSentence;
-    const betterVocabulary = Array.isArray(raw.correction.betterVocabulary)
-      ? raw.correction.betterVocabulary
-          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-          .map((item) => item.trim())
-          .slice(0, 6)
-      : [];
-    const mistakeCategory =
-      typeof raw.correction.mistakeCategory === 'string' &&
-      raw.correction.mistakeCategory.trim()
-        ? raw.correction.mistakeCategory.trim()
-        : 'General';
-
-    correction = {
-      originalSentence,
-      correctedSentence,
-      explanation,
-      betterVocabulary,
-      improvedSentence,
-      mistakeCategory,
-    };
-  }
-
   return {
     reply: raw.reply.trim(),
-    correction,
+    correction: parseGrammarCorrection(raw.correction, fallbackOriginal),
   };
 }
 
@@ -320,6 +319,96 @@ export function parseInterviewReportResponse(
   };
 }
 
+export interface TechnicalPromptPayload {
+  conceptTitle: string;
+  prompt: string;
+  hintKeywords: string[];
+}
+
+export interface TechnicalEvaluationResponse {
+  technicalCorrectnessScore: number;
+  technicalFeedback: string;
+  communicationScore: number;
+  communicationFeedback: string;
+  missingKeyPoints: string[];
+  recommendations: string[];
+  correction: ValidatedGrammarCorrection | null;
+}
+
+function clampScore(value: unknown, label: string): number {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) {
+    throw new AIServiceError(`Invalid ${label} score from AI.`, 502, true);
+  }
+  return Math.min(10, Math.max(1, Math.round(numeric)));
+}
+
+function toCleanStringList(value: unknown, maxItems = 8): string[] {
+  return Array.isArray(value)
+    ? value
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+        .slice(0, maxItems)
+    : [];
+}
+
+export function parseTechnicalPromptResponse(raw: unknown): TechnicalPromptPayload {
+  if (!isRecord(raw) || typeof raw.prompt !== 'string' || !raw.prompt.trim()) {
+    throw new AIServiceError(
+      'Received an invalid technical speaking prompt from AI. Please retry.',
+      502,
+      true
+    );
+  }
+  return {
+    conceptTitle:
+      typeof raw.conceptTitle === 'string' && raw.conceptTitle.trim()
+        ? raw.conceptTitle.trim()
+        : 'Core Concept',
+    prompt: raw.prompt.trim(),
+    hintKeywords: toCleanStringList(raw.hintKeywords, 6),
+  };
+}
+
+export function parseTechnicalEvaluationResponse(
+  raw: unknown,
+  fallbackExplanation = ''
+): TechnicalEvaluationResponse {
+  if (!isRecord(raw)) {
+    throw new AIServiceError(
+      'Received an invalid technical evaluation from AI. Please retry.',
+      502,
+      true
+    );
+  }
+  const technicalCorrectnessScore = clampScore(
+    raw.technicalCorrectnessScore,
+    'technical correctness'
+  );
+  const communicationScore = clampScore(
+    raw.communicationScore,
+    'communication'
+  );
+  const technicalFeedback =
+    typeof raw.technicalFeedback === 'string' && raw.technicalFeedback.trim()
+      ? raw.technicalFeedback.trim()
+      : 'Technical explanation reviewed.';
+  const communicationFeedback =
+    typeof raw.communicationFeedback === 'string' && raw.communicationFeedback.trim()
+      ? raw.communicationFeedback.trim()
+      : 'Communication clarity reviewed.';
+
+  return {
+    technicalCorrectnessScore,
+    technicalFeedback,
+    communicationScore,
+    communicationFeedback,
+    missingKeyPoints: toCleanStringList(raw.missingKeyPoints, 8),
+    recommendations: toCleanStringList(raw.recommendations, 6),
+    correction: parseGrammarCorrection(raw.correction, fallbackExplanation),
+  };
+}
+
 export const aiService = {
   model: DEFAULT_GEMINI_MODEL,
 
@@ -440,5 +529,43 @@ export const aiService = {
       params
     );
     return parseInterviewReportResponse(raw, overallScore);
+  },
+
+  async generateTechnicalPrompt(
+    topic: TechnicalTopic,
+    difficulty: DifficultyLevel,
+    excludeTitle?: string
+  ): Promise<TechnicalPromptPayload> {
+    const raw = await postToAIProxy<
+      { topic: TechnicalTopic; difficulty: DifficultyLevel; excludeTitle?: string },
+      unknown
+    >('/api/ai/technical/prompt', {
+      topic,
+      difficulty,
+      ...(excludeTitle ? { excludeTitle } : {}),
+    });
+    return parseTechnicalPromptResponse(raw);
+  },
+
+  async evaluateTechnicalExplanation(params: {
+    topic: TechnicalTopic;
+    difficulty: DifficultyLevel;
+    prompt: string;
+    explanation: string;
+  }): Promise<TechnicalEvaluationResponse> {
+    const prompt = params.prompt.trim();
+    const explanation = params.explanation.trim();
+    if (!prompt || !explanation) {
+      throw new AIServiceError(
+        'Please provide both a prompt and your explanation before evaluating.',
+        400,
+        false
+      );
+    }
+    const raw = await postToAIProxy<typeof params, unknown>(
+      '/api/ai/technical/evaluate',
+      { ...params, prompt, explanation }
+    );
+    return parseTechnicalEvaluationResponse(raw, explanation);
   },
 };

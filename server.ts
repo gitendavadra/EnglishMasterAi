@@ -25,6 +25,31 @@ const VALID_INTERVIEW_TYPES = new Set([
   'fresher',
   'project_explanation',
 ]);
+const VALID_TECHNICAL_TOPICS = new Set([
+  'python',
+  'java',
+  'c',
+  'sql',
+  'dbms',
+  'data_structures',
+  'ai_ml',
+  'react',
+  'software_development',
+  'personal_projects',
+]);
+
+const TECHNICAL_TOPIC_DESCRIPTIONS: Record<string, string> = {
+  python: 'Python programming concepts (data types, generators, decorators, OOP, GIL, memory management, async/await)',
+  java: 'Java programming concepts (OOP, JVM/JRE/JDK, collections, multithreading, exceptions, garbage collection)',
+  c: 'C programming concepts (pointers, memory allocation, stack vs heap, structs, compilation pipeline, undefined behavior)',
+  sql: 'SQL queries and concepts (joins, indexing, subqueries, window functions, transactions, query optimization)',
+  dbms: 'DBMS concepts (normalization, ACID properties, concurrency control, locking, B-trees, ER modeling)',
+  data_structures: 'Data Structures & Algorithms (arrays, linked lists, trees, graphs, hash maps, sorting, time/space complexity)',
+  ai_ml: 'AI & Machine Learning concepts (supervised vs unsupervised learning, overfitting, bias-variance, evaluation metrics, transformers)',
+  react: 'React concepts (components, hooks, state management, virtual DOM, reconciliation, rendering optimization)',
+  software_development: 'Software engineering concepts (REST APIs, Git workflows, testing, CI/CD, design patterns, debugging)',
+  personal_projects: 'explaining a student personal project (problem statement, architecture, tech stack choices, challenges, impact)',
+};
 
 const INTERVIEW_TYPE_DESCRIPTIONS: Record<string, string> = {
   hr: 'HR & behavioral interview covering motivation, teamwork, strengths, weaknesses, and communication',
@@ -63,11 +88,13 @@ function mapGeminiError(error: unknown): { status: number; message: string } {
   const message =
     status === 429
       ? 'Rate limit reached. Please wait a moment and try again.'
-      : status === 404
-        ? `Configured Gemini model "${DEFAULT_GEMINI_MODEL}" was not found.`
-        : status === 401 || status === 403
-          ? 'Gemini API key was rejected. Check GEMINI_API_KEY in Settings > Secrets.'
-          : 'Unable to reach Gemini right now. Please try again.';
+      : status === 503
+        ? `The AI model ("${DEFAULT_GEMINI_MODEL}") is temporarily experiencing high demand. Please wait a moment and retry.`
+        : status === 404
+          ? `Configured Gemini model "${DEFAULT_GEMINI_MODEL}" was not found.`
+          : status === 401 || status === 403
+            ? 'Gemini API key was rejected. Check GEMINI_API_KEY in Settings > Secrets.'
+            : 'Unable to reach Gemini right now. Please try again.';
   return { status, message };
 }
 
@@ -637,6 +664,214 @@ async function createServer() {
     } catch (error: unknown) {
       const mapped = mapGeminiError(error);
       console.error('[api/ai/interview/report] Gemini request failed:', mapped.status, error);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/ai/technical/prompt', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      topic?: unknown;
+      difficulty?: unknown;
+      excludeTitle?: unknown;
+    };
+
+    const topic = typeof body.topic === 'string' ? body.topic : '';
+    const difficulty = typeof body.difficulty === 'string' ? body.difficulty : '';
+    const excludeTitle =
+      typeof body.excludeTitle === 'string' ? body.excludeTitle.trim().slice(0, 120) : '';
+
+    if (!VALID_TECHNICAL_TOPICS.has(topic)) {
+      res.status(400).json({ error: 'Invalid technical topic.' });
+      return;
+    }
+    if (!VALID_DIFFICULTIES.has(difficulty)) {
+      res.status(400).json({ error: 'Invalid difficulty level.' });
+      return;
+    }
+
+    const systemInstruction = [
+      'You are a technical communication coach preparing college students and freshers to explain computer science concepts clearly in English.',
+      `Topic scope: ${TECHNICAL_TOPIC_DESCRIPTIONS[topic]}.`,
+      `Difficulty: ${difficulty}.`,
+      'Generate ONE clear, focused speaking prompt asking the student to explain a single core concept (or, for personal_projects, a structured aspect of a project they built) in 60–90 seconds as if speaking to an interviewer.',
+      'Include a concise conceptTitle (2–6 words) and 2–4 brief hintKeywords representing important talking points (not full sentences).',
+      excludeTitle ? `Avoid repeating this previous concept: "${excludeTitle}".` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: DEFAULT_GEMINI_MODEL,
+        input: `Create a ${difficulty} technical speaking prompt on ${topic.replace('_', ' ')}.`,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              conceptTitle: { type: 'string' },
+              prompt: { type: 'string' },
+              hintKeywords: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['conceptTitle', 'prompt', 'hintKeywords'],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Gemini returned an empty prompt. Please retry.' });
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        console.error('[api/ai/technical/prompt] Invalid JSON:', rawText);
+        res.status(502).json({ error: 'Unexpected prompt format from Gemini. Please retry.' });
+        return;
+      }
+      res.json(parsed);
+    } catch (error: unknown) {
+      const mapped = mapGeminiError(error);
+      console.error('[api/ai/technical/prompt] Gemini request failed:', mapped.status, error);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  app.post('/api/ai/technical/evaluate', async (req: Request, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      topic?: unknown;
+      difficulty?: unknown;
+      prompt?: unknown;
+      explanation?: unknown;
+    };
+
+    const topic = typeof body.topic === 'string' ? body.topic : '';
+    const difficulty = typeof body.difficulty === 'string' ? body.difficulty : '';
+    const promptText =
+      typeof body.prompt === 'string' ? body.prompt.trim().slice(0, 1000) : '';
+    const explanation =
+      typeof body.explanation === 'string' ? body.explanation.trim().slice(0, 4000) : '';
+
+    if (!VALID_TECHNICAL_TOPICS.has(topic)) {
+      res.status(400).json({ error: 'Invalid technical topic.' });
+      return;
+    }
+    if (!VALID_DIFFICULTIES.has(difficulty)) {
+      res.status(400).json({ error: 'Invalid difficulty level.' });
+      return;
+    }
+    if (!promptText || !explanation) {
+      res.status(400).json({
+        error: 'Please provide both a speaking prompt and your explanation before evaluating.',
+      });
+      return;
+    }
+
+    const systemInstruction = [
+      'You are an encouraging senior engineer and English communication coach evaluating a college student or fresher explaining a technical concept.',
+      `Topic: ${TECHNICAL_TOPIC_DESCRIPTIONS[topic]}. Difficulty: ${difficulty}.`,
+      'Evaluate BOTH:',
+      '1) technicalCorrectnessScore (integer 1-10) and technicalFeedback (specific accuracy feedback, pointing out any misconceptions).',
+      '2) communicationScore (integer 1-10) and communicationFeedback (clarity, structure, pacing/flow in text, and technical phrasing).',
+      'Never claim to accurately measure pronunciation or speaker confidence from a transcript.',
+      'List 1–5 concrete missingKeyPoints that a strong interview-ready explanation should include (or empty array if comprehensive).',
+      'Provide a grammar/vocabulary correction object for the single most helpful sentence improvement (or null if no improvement needed), with originalSentence, correctedSentence, explanation, betterVocabulary (2-4 terms), improvedSentence, and mistakeCategory (e.g., Verb tense, Articles, Prepositions, Clarity, Word choice, or None).',
+      'Include 2–3 brief actionable recommendations.',
+    ].join(' ');
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: DEFAULT_GEMINI_MODEL,
+        input: `Prompt:\n${promptText}\n\nStudent explanation:\n${explanation}`,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              technicalCorrectnessScore: { type: 'integer', minimum: 1, maximum: 10 },
+              technicalFeedback: { type: 'string' },
+              communicationScore: { type: 'integer', minimum: 1, maximum: 10 },
+              communicationFeedback: { type: 'string' },
+              missingKeyPoints: { type: 'array', items: { type: 'string' } },
+              recommendations: { type: 'array', items: { type: 'string' } },
+              correction: {
+                type: 'object',
+                nullable: true,
+                properties: {
+                  originalSentence: { type: 'string' },
+                  correctedSentence: { type: 'string' },
+                  explanation: { type: 'string' },
+                  betterVocabulary: { type: 'array', items: { type: 'string' } },
+                  improvedSentence: { type: 'string' },
+                  mistakeCategory: { type: 'string' },
+                },
+                required: [
+                  'originalSentence',
+                  'correctedSentence',
+                  'explanation',
+                  'betterVocabulary',
+                  'improvedSentence',
+                  'mistakeCategory',
+                ],
+              },
+            },
+            required: [
+              'technicalCorrectnessScore',
+              'technicalFeedback',
+              'communicationScore',
+              'communicationFeedback',
+              'missingKeyPoints',
+              'recommendations',
+            ],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Gemini returned an empty evaluation. Please retry.' });
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        console.error('[api/ai/technical/evaluate] Invalid JSON:', rawText);
+        res.status(502).json({ error: 'Unexpected evaluation format from Gemini. Please retry.' });
+        return;
+      }
+      res.json(parsed);
+    } catch (error: unknown) {
+      const mapped = mapGeminiError(error);
+      console.error('[api/ai/technical/evaluate] Gemini request failed:', mapped.status, error);
       res.status(mapped.status).json({ error: mapped.message });
     }
   });

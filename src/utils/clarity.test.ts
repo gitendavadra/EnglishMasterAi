@@ -6,6 +6,7 @@ import {
 import {
   applyConversationCompletion,
   applyInterviewCompletion,
+  applyTechnicalSessionCompletion,
 } from './progress';
 import { createEmptyProgress } from '../services/storage';
 
@@ -58,5 +59,36 @@ describe('clarity hints & difficulty speech rates', () => {
     expect(next.weeklyActivity[6].speakingMinutes).toBe(4);
     expect(next.weeklyActivity[6].sessionsCompleted).toBe(1);
     expect(next.updatedAt).toBe(fixedDate.toISOString());
+  });
+
+  it('deduplicates technicalTopicsPracticed and updates minutes, vocab, and mistakes on technical completion', () => {
+    const base = {
+      ...createEmptyProgress('u3'),
+      technicalTopicsPracticed: ['sql'] as ['sql'],
+    };
+    const fixedDate = new Date(2026, 11, 22, 10, 0, 0);
+    const first = applyTechnicalSessionCompletion(base, {
+      topic: 'react',
+      durationSeconds: 180,
+      newVocabulary: ['reconciliation'],
+      mistakeCategories: ['Articles', 'None'],
+      now: fixedDate,
+    });
+    const second = applyTechnicalSessionCompletion(first, {
+      topic: 'react',
+      durationSeconds: 120,
+      newVocabulary: ['Reconciliation', 'memoization'],
+      mistakeCategories: ['Articles'],
+      now: fixedDate,
+    });
+
+    expect(second.technicalTopicsPracticed).toEqual(['sql', 'react']);
+    expect(second.totalSpeakingMinutes).toBe(5);
+    expect(second.vocabularyLearned).toEqual(['reconciliation', 'memoization']);
+    expect(second.commonGrammarMistakes).toEqual([
+      { category: 'Articles', count: 2 },
+    ]);
+    expect(second.weeklyActivity[6].date).toBe('2026-12-22');
+    expect(second.weeklyActivity[6].sessionsCompleted).toBe(2);
   });
 });
