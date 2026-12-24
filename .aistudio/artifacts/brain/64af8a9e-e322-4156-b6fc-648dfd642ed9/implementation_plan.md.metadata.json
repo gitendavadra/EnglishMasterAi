@@ -1,6 +1,0 @@
-{
-  "summary": "Plan to resolve the GitHub sync repository mismatch (gitendavadra/EnglishMaster vs gitendavadra/EnglishMasterAi), keep temporary browser test outputs out of git history, and push only the 5 verified bug fixes to the main branch of gitendavadra/EnglishMasterAi.",
-  "updatedAt": "2026-12-19T17:01:21.027815070Z",
-  "requestFeedback": true,
-  "userFacing": true
-}
